@@ -1,0 +1,88 @@
+# Every setting for the fee-bumping env, the GBDT forecast and the QR-DQN.
+# [shape] changes tensor sizes, so the compiled code recompiles.
+# Write small numbers as 0.0001: YAML reads 1e-4 as text.
+
+seed: 0
+device: "cuda:0"
+compile: true                     # false only for debugging
+run_dir: "runs/qrdqn"             # checkpoints; relative to the project folder
+
+env:
+  n_envs: 4096                    # [shape]
+  data:
+    root: "data"                  # collector output, only ever read
+    first_height: 981132          # first block tracked live
+    last_height: null             # null uses everything up to the newest snapshot
+    window_blocks: 4032           # use at most the newest four weeks
+    max_quiet_s: 120              # no new transaction for this long means an outage; no
+                                  # episode overlaps one (normal gaps stay under 40 s)
+    train_share: 0.6              # of time; the rest is held out for the final score
+    margin_h: 4.0                 # no episode starts this close to a split's end or an outage
+    cutoff_tail_vb: 10000         # a block's cutoff is the rate this far before its end
+  tape:
+    tick_s: 30                    # [shape] time resolution of the recorded mempool
+    rate_bins: 256                # [shape] fee-rate histogram bins, 3% apart
+    rate_min: 0.1                 # sat/vB, relay floor
+    rate_max: 200.0               # sat/vB
+    start_window_s: 600           # copy starting rates from real arrivals this recent
+    start_pool: 64                # [shape] real arrivals kept per tick
+  blocks:
+    mean_gap_s: 600.0             # Bitcoin's target
+    capacity_vb: 997000           # most vB in a block; how much of it is free for the
+                                  # best-paying transactions is drawn from real blocks...
+    contested_rate: 0.5           # ...that needed more than this fee rate (sat/vB)
+    lag_s: 14                     # a bump this close to a block misses it (measured)
+  episode:
+    deadlines: [1, 2, 3, 6, 12]   # blocks [shape]
+    step_s: 300                   # longest wait between decisions
+    low_start_share: 0.5          # share starting low; the rest copy a real arrival
+    min_increment: 0.1            # sat/vB, replace-by-fee rule
+    # [shape] prices seen and bid; closer together around one block deep, where most bids go
+    depths_mvb: [0.02, 0.05, 0.1, 0.25, 0.35, 0.5, 0.75, 1.0, 1.5, 2.0]
+    reference_depth_mvb: 1.0      # about one block; must be in depths_mvb
+    baseline_depth_mvb: 0.1       # the price here gets into the next block almost for sure...
+    baseline_window_s: 3600       # ...and its median over this long before the start is the
+                                  # baseline fee that rewards are measured against
+    miss_factor: 3.0              # a miss costs this times the fee that was needed (at least
+                                  # the baseline), so missing never beats confirming
+
+gbdt:                             # P(mined in the next block), one input per action
+  enabled: true                   # [shape] false removes it from the state
+  episodes: 200000                # simulated transactions to learn from
+  n_trees: 100                    # [shape]
+  max_depth: 4                    # [shape]
+  learning_rate: 0.1
+
+model:
+  hidden: [256, 256]              # [shape]
+  gamma: 1.0                      # episodes always end, so no discount is needed
+  learning_rate: 0.0003
+  learning_rate_end: 0.00001      # small at the end, so the policy settles
+  learning_rate_decay_steps: 33000000  # env steps
+  batch_size: 4096                # [shape]
+  replay_capacity: 1048576        # transitions [shape]
+  learning_starts: 81920          # transitions before the first update
+  updates_per_step: 3
+  target_tau: 0.005               # soft target update
+  quantiles: 32                   # outcomes predicted per action [shape]
+  risk_level: 1.0                 # share of the worst outcomes that actions are judged by:
+                                  # 1 is the plain average, 0.5 is more careful but pays more
+  grad_clip: 10.0
+  epsilon_start: 1.0
+  epsilon_end: 0.05
+  epsilon_decay_steps: 13000000   # env steps
+
+train:
+  total_env_steps: 33000000
+  eval_every_steps: 3300000       # env steps between table rows and checkpoints
+  eval_episodes: 8192             # [shape]
+
+online:                           # live training on new blocks (online.py)
+  run_dir: "runs/online_qrdqn_v3"   # v3: deadlines of 1 and 2 blocks too
+  first_update_blocks: 132        # recorded blocks needed before the first training
+  update_every_blocks: 36         # test, retrain and save the weights this often...
+  update_every_hours: 8           # ...or this often, whichever comes first
+  summary_every_blocks: 72        # about half a day
+  compare_blocks: 1008            # rank the strategies on the newest week
+  agents_per_update: 2            # agents trained of each kind; the better one is kept
+  poll_s: 300                     # how often to look for new data

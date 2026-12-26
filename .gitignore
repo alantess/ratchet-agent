@@ -221,3 +221,14 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# Collected mempool data
+/data/
+
+# Trained models
+/runs/
+
+# Only the models are shown
+/src/vision/*
+!/src/vision/__init__.py
+!/src/vision/models/
